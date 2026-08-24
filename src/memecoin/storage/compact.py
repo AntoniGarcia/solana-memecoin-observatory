@@ -110,6 +110,21 @@ _COLUMNS: list[tuple[str, pa.DataType]] = [
     ("top1_pct_by_owner", pa.float64()),
     ("conc_saturado", pa.bool_()),
     ("conc_top1", pa.int64()),
+    # --- Registro contrafactual, Sprint 3 (una fila por mint x checkpoint) ---
+    ("checkpoint", pa.string()),
+    ("edad_real_s", pa.float64()),
+    ("price_ok", pa.bool_()),
+    ("price_error", pa.string()),
+    ("price_sol", pa.float64()),
+    ("market_cap_sol", pa.float64()),
+    ("sol_recaudado", pa.float64()),
+    ("bonding_curve_key", pa.string()),
+    ("curve_virtual_token_reserves", pa.int64()),
+    ("curve_virtual_sol_reserves", pa.int64()),
+    ("curve_real_token_reserves", pa.int64()),
+    ("curve_real_sol_reserves", pa.int64()),
+    ("curve_token_total_supply", pa.int64()),
+    ("curve_complete", pa.bool_()),
     ("raw_json", pa.string()),
 ]
 

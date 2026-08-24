@@ -44,6 +44,7 @@ EV_QUEUE_DROP = "queue_drop"
 EV_LOOP_LAG = "loop_lag"
 EV_UNPARSED = "unparsed_message"
 EV_TOKEN_SCREENING = "token_screening"  # noqa: S105
+EV_TOKEN_PRICE = "token_price"  # noqa: S105
 
 # --- Claves candidatas -------------------------------------------------------------------
 _MINT_KEYS = ("mint", "mintAddress", "mint_address", "ca", "tokenAddress", "token")
@@ -276,6 +277,28 @@ def build_screening_event(
     ev.update(screening)
     ev["mint"] = mint
     ev["screening_inclusion_prob"] = inclusion_prob
+    return ev
+
+
+def build_price_event(
+    mint: str,
+    price: dict,
+    clock: ClockReading,
+    run_id: str,
+    seq: int,
+    source: str = "bonding_curve",
+) -> dict:
+    """Un checkpoint de precio del registro contrafactual (§4 Sprint 3).
+
+    Una fila por (mint, checkpoint) en vez de una fila ancha por token con columnas
+    `precio_1m ... precio_24h`. El almacenamiento es append-only: una fila ancha habria que
+    MUTARLA siete veces segun van llegando los checkpoints, y eso rompe tanto la garantia de
+    solo-anadir como el determinismo del replay de ADR-0007. La tabla ancha que pide el sprint
+    se obtiene pivotando en el analisis, que es donde toca.
+    """
+    ev = _base_event(EV_TOKEN_PRICE, clock, run_id, seq, source)
+    ev.update(price)
+    ev["mint"] = mint
     return ev
 
 

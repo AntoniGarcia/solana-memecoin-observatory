@@ -44,6 +44,7 @@ from .pipeline import Pipeline
 from .rpc.client import CreditAccountant, SolanaRpcClient
 from .screening.worker import ScreeningWorkerPool
 from .storage.jsonl_writer import JsonlWriter
+from .tracking.tracker import PriceTracker
 
 log = get_logger(__name__)
 
@@ -101,6 +102,14 @@ class LiveRunner:
             emit=self.emit,
             next_seq=self.pipeline.next_seq,
         )
+        self.tracker = PriceTracker(
+            config.tracking,
+            self.rpc,
+            self.clock,
+            self.run_id,
+            emit=self.emit,
+            next_seq=self.pipeline.next_seq,
+        )
         self._stop = asyncio.Event()
         self._gaps_over_threshold = 0
 
@@ -123,6 +132,7 @@ class LiveRunner:
         s.update(self.fetcher.stats())
         s.update(self.ingest_queue.stats())
         s.update(self.screening.stats())
+        s.update(self.tracker.stats())
         s.update(self.rpc.stats())
         s.update(self.clock.health())
         s["gaps_over_30s"] = self._gaps_over_threshold
@@ -184,7 +194,12 @@ class LiveRunner:
                 # FILTRO 1 (etapa B, ADR-0004). `bondingCurveKey` viene en el payload, así que
                 # sabemos exactamente qué owner excluir de la concentración (§2.2) sin heurísticas.
                 if ev.get("event_type") == EV_TOKEN_LAUNCH and ev.get("mint"):
-                    self.screening.submit(ev["mint"], (ev.get("raw") or {}).get("bondingCurveKey"))
+                    curva = (ev.get("raw") or {}).get("bondingCurveKey")
+                    self.screening.submit(ev["mint"], curva)
+                    # Registro contrafactual (Sprint 3). Se sigue a TODOS, aceptados y
+                    # rechazados: sin saber qué hicieron los rechazados no hay contrafactual y
+                    # el filtro es incontrastable (ADR-0010).
+                    self.tracker.track(ev["mint"], curva)
 
     async def _report_task(self) -> None:
         """Informe periódico: lag del bucle, descartes y estado general."""
@@ -265,7 +280,13 @@ class LiveRunner:
         )
         log.info("runner_start", extra={"run_id": self.run_id, "env": self.cfg.env})
 
-        async with self.health as health, self.fetcher, self.rpc, self.screening:
+        async with (
+            self.health as health,
+            self.fetcher,
+            self.rpc,
+            self.screening,
+            self.tracker,
+        ):
             health.set_stats_provider(self.stats)
             health.start()
             await health.notify(f"[{self.cfg.env}] listener arrancado — run {self.run_id}")

@@ -16,7 +16,7 @@ valores de entorno, que siempre llegan como ``str``.
 
 import os
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Union
 
@@ -154,6 +154,34 @@ class ScreeningConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class TrackingConfig:
+    """Registro contrafactual del Sprint 3: precios por checkpoint, en lote."""
+
+    enabled: bool = False
+    # §4 Sprint 3: 1, 5, 15, 30 min, 1 h, 6 h, 24 h. En minutos.
+    checkpoints_min: tuple[float, ...] = (1, 5, 15, 30, 60, 360, 1440)
+    # Cada cuanto se despierta el planificador. Mas alto = lotes mas llenos (mas barato) pero
+    # checkpoints menos precisos. La precision real de cada fila se guarda en `edad_real_s`.
+    tick_s: float = 5.0
+    # Tope de checkpoints pendientes en memoria. Con el de 24 h un token ocupa sitio un dia
+    # entero; sin tope, una rafaga sostenida acabaria comiendose la RAM.
+    max_pending: int = 500_000
+
+    def checkpoints(self) -> list[tuple[str, float]]:
+        """Devuelve (etiqueta, minutos). La etiqueta es la que veran las columnas del registro."""
+        salida = []
+        for m in self.checkpoints_min:
+            if m < 60:
+                etiqueta = f"t{int(m)}m"
+            elif m < 1440:
+                etiqueta = f"t{int(m / 60)}h"
+            else:
+                etiqueta = f"t{int(m / 1440)}d"
+            salida.append((etiqueta, float(m)))
+        return salida
+
+
+@dataclass(frozen=True, slots=True)
 class HealthConfig:
     """Dead-man's switch y alertas (§3, §7.6). Todos los campos son secretos: sólo por entorno."""
 
@@ -176,22 +204,23 @@ class AppConfig:
     metadata_fetch: MetadataFetchConfig = MetadataFetchConfig()
     rpc: RpcConfig = RpcConfig()
     screening: ScreeningConfig = ScreeningConfig()
+    tracking: TrackingConfig = TrackingConfig()
     health: HealthConfig = HealthConfig()
 
 
-_SECTIONS: dict[str, type] = {
-    "pumpportal": PumpPortalConfig,
-    "queue": QueueConfig,
-    "storage": StorageConfig,
-    "clock": ClockConfig,
-    "watchdog": WatchdogConfig,
-    "metadata_fetch": MetadataFetchConfig,
-    "rpc": RpcConfig,
-    "screening": ScreeningConfig,
-    "health": HealthConfig,
-}
+# Las secciones se DERIVAN de `AppConfig`, no se listan a mano.
+#
+# Antes esto era un diccionario escrito aparte, y el 2026-08-24 costó un rato de depuración:
+# añadí `tracking` a `AppConfig` y me olvidé de añadirlo aquí. El resultado no fue un error —
+# fue que toda la sección se quedó con sus valores por defecto, ignorando el TOML y el entorno,
+# **en silencio**. Con `enabled = False` por defecto, el seguimiento de precios simplemente no
+# existía mientras la configuración decía que sí.
+#
+# Una lista paralela que hay que acordarse de actualizar es un fallo esperando su turno. Con esto,
+# añadir un campo a `AppConfig` basta para que sea configurable.
+_SECTIONS: dict[str, type] = {f.name: f.type for f in fields(AppConfig) if is_dataclass(f.type)}
 
-_SCALARS = ("env", "log_level")
+_SCALARS: tuple[str, ...] = tuple(f.name for f in fields(AppConfig) if not is_dataclass(f.type))
 
 
 def _coerce(value: str, target_type: Any) -> Any:

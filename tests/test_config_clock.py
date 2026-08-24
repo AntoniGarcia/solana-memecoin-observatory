@@ -116,3 +116,47 @@ def test_normalize_uri_ipfs_usa_todos_los_gateways():
 def test_normalize_uri_http_directo_y_esquema_no_soportado():
     assert normalize_uri("https://a.example/m.json", ()) == ["https://a.example/m.json"]
     assert normalize_uri("ar://algo", ("https://ipfs.io/ipfs/",)) == []
+
+
+# --- Toda seccion de AppConfig tiene que ser configurable (regresion 2026-08-24) --------------
+
+
+def test_toda_seccion_de_appconfig_es_configurable_por_entorno(monkeypatch):
+    """`_SECTIONS` se deriva de `AppConfig`; si se listara a mano, se olvidaria una.
+
+    Paso exactamente eso: anadi `tracking` a `AppConfig` y no a la lista paralela. No fallo
+    nada -- la seccion entera se quedo con sus valores por defecto ignorando el TOML y el
+    entorno, en silencio. Con `enabled = False` por defecto, el seguimiento de precios no
+    existia mientras la configuracion decia que si.
+    """
+    from dataclasses import fields, is_dataclass
+
+    from memecoin.config import _SECTIONS, AppConfig
+
+    secciones = {f.name for f in fields(AppConfig) if is_dataclass(f.type)}
+    assert secciones == set(_SECTIONS), (
+        f"secciones inalcanzables por configuracion: {secciones - set(_SECTIONS)}"
+    )
+
+
+def test_una_seccion_nueva_responde_al_entorno(monkeypatch):
+    """La prueba de fuego, sobre la seccion que destapo el fallo."""
+    from memecoin.config import load_config
+
+    monkeypatch.setenv("MEMECOIN__TRACKING__ENABLED", "true")
+    monkeypatch.setenv("MEMECOIN__TRACKING__TICK_S", "2.5")
+    cfg = load_config()
+    assert cfg.tracking.enabled is True
+    assert cfg.tracking.tick_s == 2.5
+
+
+def test_las_etiquetas_de_checkpoint_son_legibles():
+    """Son los nombres de columna del registro contrafactual: t1m, t30m, t1h, t1d."""
+    from memecoin.config import TrackingConfig
+
+    cp = dict(TrackingConfig().checkpoints())
+    assert cp["t1m"] == 1.0
+    assert cp["t30m"] == 30.0
+    assert cp["t1h"] == 60.0
+    assert cp["t6h"] == 360.0
+    assert cp["t1d"] == 1440.0

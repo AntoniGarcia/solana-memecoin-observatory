@@ -100,6 +100,22 @@ max_top10_pct = 0.30
 min_float_pct = 0.005
 top_n = 10
 
+[tracking]
+# Sprint 3: el registro contrafactual, "el activo real del proyecto" segun §4.
+# Se sigue a TODOS los candidatos, aceptados y rechazados: sin saber que hicieron los rechazados
+# no hay contrafactual y el filtro es incontrastable (ADR-0010).
+#
+# Lo que hace esto asequible es el LOTE (ADR-0001 punto 2): una llamada cubre 100 curvas, asi que
+# ~55.000 lanzamientos/dia x 7 checkpoints son ~3.850 llamadas/dia en vez de 385.000. Y las 100
+# cuentas de un lote se leen en el MISMO SLOT, asi que los precios de un checkpoint son
+# comparables entre si en vez de ser instantes distintos comparados como si fueran simultaneos.
+enabled = false
+checkpoints_min = [1, 5, 15, 30, 60, 360, 1440]
+# Mas alto = lotes mas llenos (mas barato) pero checkpoints menos precisos. La precision REAL de
+# cada fila queda en `edad_real_s`, asi que esto se recalibra con datos.
+tick_s = 5.0
+max_pending = 500000
+
 [health]
 heartbeat_interval_s = 300.0
 request_timeout_s = 10.0
