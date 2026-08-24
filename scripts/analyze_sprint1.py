@@ -335,7 +335,37 @@ def section_salud(con) -> dict:
             "huecos": int(gaps[0]),
             "peor_hueco_s": round(gaps[1] / 1000, 2),
             "huecos_mayores_30s": int(gaps[2]),
-            "GATE_SPRINT_1": "PASA" if int(gaps[2]) == 0 else "FALLA",
+        }
+
+        # Hay DOS formas de perder datos y `connection_gap` sólo registra una. Si el proceso
+        # muere —o lo reinicias— no se emite ningún evento: no hay nadie vivo para emitirlo.
+        # Medido el 2026-08-24: 8 huecos de reconexión, el peor de 13 s, y el gate decía PASA
+        # habiendo estado 72 h caído. La ausencia de eventos parecía salud perfecta.
+        # El gate cuenta ahora ambas, porque para el dataset son lo mismo: tiempo sin escuchar.
+        intervalos = sorted(
+            (r[0], r[1])
+            for r in con.execute(
+                "SELECT min(t_wall_ns), max(t_wall_ns) FROM ev "
+                "WHERE run_id IS NOT NULL GROUP BY run_id"
+            ).fetchall()
+            if r[0] is not None and r[1] is not None
+        )
+        caidas = [
+            (intervalos[i][0] - intervalos[i - 1][1]) / 1e9 for i in range(1, len(intervalos))
+        ]
+        caidas_30 = [d for d in caidas if d > 30]
+        out["proceso_caido"] = {
+            "procesos_distintos": len(intervalos),
+            "cortes": len(caidas),
+            "cortes_mayores_30s": len(caidas_30),
+            "peor_corte_h": round(max(caidas) / 3600, 2) if caidas else 0.0,
+            "total_caido_h": round(sum(caidas) / 3600, 2),
+        }
+        total_30 = int(gaps[2]) + len(caidas_30)
+        out["GATE_SPRINT_1"] = {
+            "criterio": "cero huecos > 30 s en 7 dias, por reconexion O por proceso caido",
+            "huecos_mayores_30s": total_30,
+            "veredicto": "PASA" if total_30 == 0 else "FALLA",
         }
     if _has(con, "lag_p99_ms"):
         lag = con.execute(
