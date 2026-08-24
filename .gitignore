@@ -1,0 +1,33 @@
+# --- Secretos: NUNCA en el repo (ARQUITECTURA.md §7.1) ---------------------
+.env
+.env.*
+*.key
+*.pem
+*keypair*.json
+secrets/
+credentials/
+
+# --- Datos: el activo del proyecto vive fuera de git (son GB) --------------
+data/
+*.jsonl
+*.parquet
+# Excepción: los fixtures NO son datos capturados, son parte de la suite. Sin ellos los tests de
+# ingesta y el de determinismo del replay no arrancan en un clon limpio.
+!tests/fixtures/*.jsonl
+
+# --- Python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# --- Entorno ---------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

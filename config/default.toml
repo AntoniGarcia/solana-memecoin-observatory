@@ -1,0 +1,106 @@
+# Configuración por defecto — Sprint 1.
+#
+# ATENCIÓN: este fichero SE VERSIONA. Nunca pongas aquí un secreto (ARQUITECTURA.md §7.1).
+# Los secretos entran sólo por entorno:
+#
+#   MEMECOIN__HEALTH__HEALTHCHECKS_URL
+#   MEMECOIN__HEALTH__TELEGRAM_BOT_TOKEN
+#   MEMECOIN__HEALTH__TELEGRAM_CHAT_ID
+#
+# Cualquier clave de aquí se puede sobreescribir con MEMECOIN__<SECCION>__<CLAVE>.
+
+env = "dev"
+log_level = "INFO"
+
+[pumpportal]
+url = "wss://pumpportal.fun/api/data"
+# subscribeMigration NO es opcional: sin la etiqueta de graduación, el análisis obligatorio
+# del Sprint 1 (§4) no se puede responder.
+subscriptions = ["subscribeNewToken", "subscribeMigration"]
+ping_interval_s = 20.0
+ping_timeout_s = 20.0
+# Detector de socket medio-abierto. Si en 90 s no llega NINGÚN mensaje, se reconecta.
+# Calibrar con los datos del día 1: si el feed tiene silencios normales más largos, subirlo;
+# si nunca pasa de 10 s, bajarlo para detectar antes los cuelgues.
+stale_timeout_s = 90.0
+open_timeout_s = 20.0
+backoff_initial_s = 1.0
+backoff_max_s = 60.0
+backoff_factor = 2.0
+
+[queue]
+# Cola de ingesta acotada con drop-oldest (§2.2).
+maxsize = 10000
+
+[storage]
+raw_dir = "data/raw"
+parquet_dir = "data/parquet"
+writer_queue_maxsize = 50000
+# 0 = sin fsync explícito. Subir sólo si se comprueba pérdida de datos en cortes bruscos:
+# el fsync es I/O bloqueante y aquí lo paga un hilo aparte, pero no es gratis.
+fsync_every_n = 0
+
+[clock]
+# ADR-0006. Sin esta calibración, el retraso de detección del Sprint 4 no tiene barra de error.
+ntp_server = "pool.ntp.org"
+ntp_sync_interval_s = 300.0
+ntp_timeout_s = 5.0
+
+[watchdog]
+interval_ms = 100.0
+# Si el p99 del lag del event loop supera esto, hay algo bloqueante en el bucle.
+alert_p99_ms = 50.0
+report_interval_s = 300.0
+window = 6000
+
+[metadata_fetch]
+# ADR-0012: resolución de socials desde el `uri` cuando no vienen en el payload.
+# Si el día 1 se comprueba que PumpPortal SÍ los envía, poner enabled = false.
+enabled = true
+gateways = ["https://ipfs.io/ipfs/", "https://cloudflare-ipfs.com/ipfs/"]
+concurrency = 4
+rate_limit_rps = 5.0
+timeout_s = 8.0
+queue_maxsize = 5000
+
+[rpc]
+# El endpoint publico NO sirve `getTokenLargestAccounts`: devuelve 429 sistematicamente, y no es
+# cuestion de caudal (probado a 1,5 RPS con 10 s de backoff). Para el FILTRO 1 hace falta una key
+# de Helius, que va SOLO por entorno:
+#   MEMECOIN__RPC__URL="https://mainnet.helius-rpc.com/?api-key=TU_KEY"
+url = "https://api.mainnet-beta.solana.com"
+# Helius Free son 10 RPS. Se deja margen: apurar la cuota es como se gana un 429.
+rate_rps = 8.0
+timeout_s = 15.0
+max_retries = 2
+# ADR-0001: techo mensual explicito. Los creditos se cobran POR PETICION HTTP, reintentos incluidos.
+monthly_credit_limit = 1000000
+credit_reserve_pct = 0.05
+
+[screening]
+# Requiere un RPC con key (el endpoint publico no sirve getTokenLargestAccounts). Se activa con:
+#   MEMECOIN__RPC__URL="https://mainnet.helius-rpc.com/?api-key=TU_KEY"
+#   MEMECOIN__SCREENING__ENABLED=true
+enabled = false
+concurrency = 4
+queue_maxsize = 5000
+cache_size = 20000
+# Espera antes de preguntar al nodo. Medido el 2026-08-24: el WebSocket llega ANTES de que el nodo
+# tenga la cuenta en `confirmed`, y a t=0 el screening falla al 100% sobre mints que existen. No es
+# holgura de cortesia: es la carrera entre dos fuentes. Coincide con el instante que pide ADR-0003
+# para que la concentracion signifique algo. Cada fila guarda lo que espero de verdad
+# (`screening_waited_ms`), asi que este numero se recalibra con datos.
+delay_s = 30.0
+# ADR-0001 punto 4: con ~38.700 lanzamientos/dia el presupuesto no da para todos. El muestreo es
+# DETERMINISTA por hash del mint, para que el replay reproduzca que tokens se analizaron.
+sample_rate = 1.0
+sample_seed = "sprint2"
+# ADR-0003: sin este float minimo, la concentracion es ruido de que transaccion entro primero.
+max_top10_pct = 0.30
+min_float_pct = 0.005
+top_n = 10
+
+[health]
+heartbeat_interval_s = 300.0
+request_timeout_s = 10.0
+# healthchecks_url, telegram_bot_token y telegram_chat_id: SÓLO por entorno.

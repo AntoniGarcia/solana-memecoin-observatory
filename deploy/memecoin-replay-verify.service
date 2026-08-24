@@ -1,0 +1,25 @@
+# Verificacion periodica de la fidelidad del replay (ADR-0007).
+#
+# No es un test de CI mas: comprueba que el codigo EN PRODUCCION sigue reproduciendo bit a bit
+# los eventos que ya registro. Si esto empieza a fallar, todo backtest posterior es sospechoso,
+# y conviene enterarse el dia que ocurre y no en el Sprint 6.
+[Unit]
+Description=Verifica que el replay reproduce los eventos registrados
+
+[Service]
+Type=oneshot
+User=memecoin
+Group=memecoin
+WorkingDirectory=/opt/memecoin
+ExecStart=/opt/memecoin/.venv/bin/python -m memecoin.replay.runner --verify \
+    --raw-dir data/raw --limit 50000
+MemoryMax=1G
+Nice=15
+OnFailure=memecoin-alert@%n.service
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/memecoin/data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=memecoin-replay-verify

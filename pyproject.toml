@@ -1,0 +1,58 @@
+[project]
+name = "memecoin"
+version = "0.1.0"
+description = "Sistema de observacion y trading de memecoins en Solana - plano rapido"
+requires-python = ">=3.12"
+
+# Arbol de dependencias deliberadamente minimo (ADR-0011).
+# Cada dependencia es superficie de ataque de cadena de suministro: ver ARQUITECTURA.md
+# 5.3. Config, logging JSON y cliente SNTP van con stdlib a proposito.
+dependencies = [
+    "websockets>=13,<16",
+    # >=23.0.1 obligatorio: PYSEC-2026-113 afecta a las anteriores. Lo encontró
+    # scripts/check_supply_chain.sh sobre nuestro propio arbol, que es para lo que existe.
+    "pyarrow>=23.0.1",
+    "httpx>=0.27,<0.29",
+]
+
+[project.optional-dependencies]
+analysis = ["duckdb>=1.1,<2"]
+dev = [
+    "pytest>=9.0.3",  # PYSEC-2026-1845 en 8.x
+    "pytest-asyncio>=1.2",  # 1.0.x fija pytest<9, que arrastra PYSEC-2026-1845
+    "ruff>=0.6,<0.14",
+    "pip-audit>=2.7,<3",
+]
+
+[project.scripts]
+memecoin-listener = "memecoin.runner_live:main"
+memecoin-compact = "memecoin.storage.compact:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/memecoin"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "ASYNC", "S", "RUF"]
+ignore = ["S101"]  # assert: legitimo en tests
+# Escribimos espanol con tipografia correcta: "x" y "-" reales, no sustitutos ASCII.
+allowed-confusables = ["×", "–", "—", "−"]
+
+[tool.ruff.lint.per-file-ignores]
+# Los tests hacen a proposito cosas que el codigo de produccion no debe hacer:
+# bloquear el event loop para probar el watchdog, por ejemplo.
+"tests/*" = ["S", "B", "ASYNC"]
+"scripts/*" = ["S"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-q"

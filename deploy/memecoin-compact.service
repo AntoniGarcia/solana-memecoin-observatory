@@ -1,0 +1,30 @@
+# Compactacion diaria JSONL -> Parquet (ARQUITECTURA.md §4 Sprint 1, "compact.timer 03:00").
+[Unit]
+Description=Compacta JSONL diario a Parquet
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=memecoin
+Group=memecoin
+WorkingDirectory=/opt/memecoin
+ExecStart=/opt/memecoin/.venv/bin/python -m memecoin.storage.compact \
+    --raw-dir data/raw --parquet-dir data/parquet
+
+# §7.6: el reentrenamiento (y cualquier job pesado) vive en su propio cgroup para que no pueda
+# tumbar al listener. Aqui el techo es bajo porque solo compacta un dia.
+MemoryMax=1G
+Nice=10
+IOSchedulingClass=idle
+
+OnFailure=memecoin-alert@%n.service
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/memecoin/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=memecoin-compact

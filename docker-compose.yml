@@ -1,0 +1,66 @@
+# Desarrollo local — ADR-0011.
+#
+# REGLA INNEGOCIABLE (§5.3): aquí NO se monta ningún secreto del host. Ni ~/.ssh, ni ~/.aws, ni
+# perfiles de navegador, ni el directorio del proyecto entero. Sólo `./data`, que es donde
+# escribimos. Si algún día hace falta montar algo más, hay que justificarlo por escrito.
+#
+# Los secretos (Telegram, healthchecks.io) entran por `.env`, que está en .gitignore.
+
+services:
+  listener:
+    build: .
+    image: memecoin-listener:dev
+    container_name: memecoin-listener
+    restart: unless-stopped
+
+    # Único volumen. El código va DENTRO de la imagen, no montado: así lo que se prueba es lo
+    # que se despliega.
+    volumes:
+      - ./data:/app/data
+
+    env_file:
+      - path: .env
+        required: false
+
+    environment:
+      MEMECOIN__ENV: dev
+      MEMECOIN__LOG_LEVEL: INFO
+
+    # Equivalente a MemoryMax=1G de la unidad systemd (§2.1). Que el límite sea el mismo en
+    # desarrollo y en producción es lo que hace que un OOM aparezca aquí y no allí.
+    mem_limit: 1g
+    cpus: 2.0
+
+    # SIGTERM y 30 s para vaciar la cola del escritor antes de morir.
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+    security_opt:
+      - no-new-privileges:true
+
+  # Compactación JSONL → Parquet. En producción es un systemd timer (deploy/compact.timer);
+  # aquí se lanza a mano:  docker compose run --rm compact
+  compact:
+    build: .
+    image: memecoin-listener:dev
+    profiles: ["tools"]
+    volumes:
+      - ./data:/app/data
+    command: ["python", "-m", "memecoin.storage.compact", "--raw-dir", "data/raw",
+              "--parquet-dir", "data/parquet"]
+
+  # Verificación de fidelidad del replay (ADR-0007):
+  #   docker compose run --rm replay
+  replay:
+    build: .
+    image: memecoin-listener:dev
+    profiles: ["tools"]
+    volumes:
+      - ./data:/app/data
+    command: ["python", "-m", "memecoin.replay.runner", "--verify", "--raw-dir", "data/raw"]

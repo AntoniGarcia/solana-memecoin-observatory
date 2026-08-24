@@ -1,0 +1,78 @@
+# Unidad del plano rápido — ARQUITECTURA.md §2.1, §4 Sprint 0.
+#
+# TODAVÍA NO SE USA: el Sprint 1 corre en Docker sobre la máquina de desarrollo (ADR-0011).
+# Este fichero existe para que el despliegue al VPS sea copiar y activar, no diseñar.
+#
+# Instalación:
+#   sudo cp deploy/memecoin-*.service deploy/*.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now memecoin-listener
+
+[Unit]
+Description=Memecoin listener (plano rapido, Sprint 1)
+Documentation=file:/opt/memecoin/ARQUITECTURA.md
+After=network-online.target chronyd.service
+Wants=network-online.target
+# ADR-0006: sin reloj disciplinado, `clock_offset_ms` no tiene sentido y el retraso de
+# deteccion del Sprint 4 se queda sin barra de error.
+Requires=chronyd.service
+
+[Service]
+Type=simple
+User=memecoin
+Group=memecoin
+WorkingDirectory=/opt/memecoin
+Environment=PYTHONUNBUFFERED=1
+Environment=MEMECOIN__ENV=prod
+
+# Secretos por LoadCredential, NUNCA en Environment= ni en el repo (§7.1). Environment= es
+# legible por cualquiera que pueda hacer `systemctl show`.
+# LoadCredential=telegram:/etc/memecoin/telegram.token
+# LoadCredential=healthchecks:/etc/memecoin/healthchecks.url
+
+ExecStart=/opt/memecoin/.venv/bin/python -m memecoin.runner_live --config config/prod.toml
+
+# §2.1: Restart=always. Un listener caido no captura, y lo que no se captura no se recupera.
+Restart=always
+RestartSec=5s
+# Sin limite de reintentos: preferimos reintentar para siempre a rendirnos en silencio.
+StartLimitIntervalSec=0
+
+# SIGTERM y margen para vaciar la cola del escritor antes de morir.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# §2.1: MemoryMax=1G. Si el listener se desmadra, muere el listener y no la maquina.
+MemoryMax=1G
+CPUWeight=200
+
+# §7.6: el fallo que no avisa es el peligroso.
+OnFailure=memecoin-alert@%n.service
+
+# --- Endurecimiento -------------------------------------------------------------------------
+# El proceso que escucha la red no tiene ninguna razon para poder escribir fuera de su
+# directorio de datos, ni para ver el resto del sistema de ficheros.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/opt/memecoin/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=memecoin-listener
+
+[Install]
+WantedBy=multi-user.target
