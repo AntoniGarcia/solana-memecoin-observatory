@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -48,6 +49,12 @@ except ImportError:  # pragma: no cover
     raise SystemExit(2) from None
 
 NS_PER_MIN = 60_000_000_000
+NS_PER_HOUR = 3_600_000_000_000
+
+
+def _hora_utc(ns: int) -> str:
+    """Etiqueta de hora UTC, en el mismo formato que agrupa DuckDB."""
+    return datetime.fromtimestamp(ns / 1e9, tz=UTC).strftime("%Y-%m-%d %H")
 
 
 # --- Carga ---------------------------------------------------------------------------------
@@ -91,11 +98,30 @@ def section_volumen(con) -> dict:
     if not total:
         return {"lanzamientos": 0}
 
+    # El tiempo OBSERVADO no es `max - min`. Entre dos sesiones de escucha el listener está
+    # apagado y no llega nada, así que contar ese hueco como observación divide el ritmo por el
+    # tiempo que el proceso estuvo muerto. Medido el 2026-08-24: 75 h de span contra ~5 h reales
+    # daba 2.224 lanz/día en vez de ~50.000, y —lo que importa— hacía que la alarma de
+    # presupuesto de ADR-0001 dijera "cabe en el tier gratuito" cuando no cabe ni de lejos.
+    # El error va en la dirección que te tranquiliza, que es la que no perdona.
+    intervalos = [
+        (r[0], r[1])
+        for r in con.execute(
+            "SELECT min(t_wall_ns), max(t_wall_ns) FROM ev WHERE run_id IS NOT NULL GROUP BY run_id"
+        ).fetchall()
+        if r[0] is not None and r[1] is not None
+    ]
+    observado_min = sum((b - a) / NS_PER_MIN for a, b in intervalos)
     span_min = (last_ns - first_ns) / NS_PER_MIN or 1
-    por_dia = total / (span_min / 1440)
+    observado_min = observado_min or span_min
+    por_dia = total / (observado_min / 1440)
     por_hora = con.execute(
         """
-        SELECT strftime(to_timestamp(t_wall_ns / 1000000000), '%Y-%m-%d %H') AS hora,
+        -- `AT TIME ZONE 'UTC'` no es opcional: sin él DuckDB rinde la hora en la zona de la
+        -- sesión, y el perfil diurno saldría desplazado y etiquetado como si fuera UTC, que es
+        -- el resto del proyecto. Además rompe el cruce con la cobertura, que va en UTC.
+        SELECT strftime(to_timestamp(t_wall_ns / 1000000000) AT TIME ZONE 'UTC',
+                        '%Y-%m-%d %H') AS hora,
                count(*) AS n
         FROM ev WHERE event_type = 'token_launch'
         GROUP BY 1 ORDER BY 1
@@ -106,16 +132,56 @@ def section_volumen(con) -> dict:
         "SELECT count(*) FROM ev WHERE event_type = 'token_migration'"
     ).fetchone()[0]
 
-    # ADR-0001: 4 créditos de screening + 7 de seguimiento por token.
-    creditos_mes = por_dia * 11 * 30
+    # Coste medido, no supuesto: el screening son 3 llamadas por token (getAccountInfo,
+    # getTokenLargestAccounts, getMultipleAccounts). El seguimiento del Sprint 3 va en lotes de
+    # 100 (ADR-0001 punto 2), así que aporta ~0,07/token y deja de ser el gasto dominante.
+    creditos_mes = por_dia * 3 * 30
+
+    # Un día tiene ritmos muy distintos según la hora, así que el ritmo global esconde la
+    # variación que más importa para dimensionar el presupuesto. Para el estimador robusto hace
+    # falta saber qué horas están REALMENTE completas: con sesiones sueltas, la primera y la
+    # última hora de cada sesión están a medias, y contarlas enteras hunde el ritmo.
+    # Se cruza cada hora con los intervalos observados y sólo cuentan las que llegan a 45 min.
+    cobertura: dict[str, float] = {}
+    for a, b in intervalos:
+        h = a - (a % NS_PER_HOUR)
+        while h < b:
+            solape = min(b, h + NS_PER_HOUR) - max(a, h)
+            if solape > 0:
+                clave = _hora_utc(h)
+                cobertura[clave] = cobertura.get(clave, 0.0) + solape / NS_PER_MIN
+            h += NS_PER_HOUR
+    completas = [n for h, n in por_hora if cobertura.get(h, 0) >= 45]
+    horas_cubiertas = len(cobertura)
+    suficiente = observado_min >= 24 * 60
+    # Mediana de horas completas × 24: no lo arrastra una sola hora punta, que es justo lo que
+    # pide ADR-0009 al preferir estimadores robustos a momentos altos.
+    por_dia_robusto = (sorted(completas)[len(completas) // 2] * 24) if completas else None
+
     return {
         "lanzamientos": total,
         "migraciones": migraciones,
-        "ventana_horas": round(span_min / 60, 2),
+        # Los dos números por separado a propósito: si difieren mucho, la captura tuvo cortes y
+        # cualquier extrapolación sobre el span es basura.
+        "observado_horas": round(observado_min / 60, 2),
+        "span_calendario_horas": round(span_min / 60, 2),
+        "captura_continua": bool(observado_min >= 0.95 * span_min),
         "lanzamientos_por_dia_extrapolado": round(por_dia, 1),
+        "lanzamientos_por_dia_robusto": por_dia_robusto,
+        "por_hora_completa": {
+            "n": len(completas),
+            "min": min(completas) if completas else None,
+            "mediana": sorted(completas)[len(completas) // 2] if completas else None,
+            "max": max(completas) if completas else None,
+        },
         "por_hora": [{"hora": h, "n": n} for h, n in por_hora],
         "creditos_helius_mes_estimado": round(creditos_mes),
-        "cabe_en_tier_gratuito": bool(creditos_mes < 1_000_000),
+        "cabe_en_tier_gratuito": (
+            bool(creditos_mes < 1_000_000)
+            if suficiente
+            else f"INDECIDIBLE: {horas_cubiertas} h observadas, hacen falta 24 "
+            f"(proyeccion actual {creditos_mes:,.0f}/mes)"
+        ),
     }
 
 
@@ -123,17 +189,31 @@ def section_socials(con) -> dict:
     """Cobertura de socials — cierra ADR-0012 con un dato en vez de una suposición."""
     if not _has(con, "socials_resolved", "socials_source"):
         return {"nota": "sin columnas de socials todavía"}
+    # El desglose se hace sobre el estado FINAL, no sobre el del lanzamiento. Agrupar los
+    # `token_launch` daba "resueltos: 0" para todo —correcto pero inútil, porque en t=0 nada está
+    # resuelto por diseño (ADR-0012)— justo al lado de la línea que decía que había miles
+    # resueltos. Una tabla que se contradice con su propio resumen es peor que no tenerla.
     rows = con.execute(
         """
-        SELECT socials_source, count(*) AS n,
-               sum(CASE WHEN socials_resolved THEN 1 ELSE 0 END) AS resueltos,
-               sum(CASE WHEN telegram IS NOT NULL THEN 1 ELSE 0 END) AS con_telegram
-        FROM ev WHERE event_type = 'token_launch'
+        WITH meta AS (
+            SELECT mint,
+                   max(CASE WHEN socials_resolved THEN 1 ELSE 0 END) AS resuelto,
+                   max(CASE WHEN telegram IS NOT NULL THEN 1 ELSE 0 END) AS tg
+            FROM ev WHERE event_type = 'token_metadata' GROUP BY 1
+        )
+        SELECT CASE WHEN l.socials_resolved THEN 'payload'
+                    WHEN m.resuelto = 1      THEN 'uri_fetch'
+                    ELSE 'sin_resolver' END AS origen,
+               count(*) AS n,
+               sum(CASE WHEN l.socials_resolved OR m.resuelto = 1 THEN 1 ELSE 0 END) AS resueltos,
+               sum(CASE WHEN l.telegram IS NOT NULL OR m.tg = 1 THEN 1 ELSE 0 END) AS con_telegram
+        FROM ev l LEFT JOIN meta m USING (mint)
+        WHERE l.event_type = 'token_launch'
         GROUP BY 1 ORDER BY 2 DESC
         """
     ).fetchall()
     total = sum(r[1] for r in rows)
-    resueltos = sum(r[2] for r in rows)
+    resueltos = sum(r[2] for r in rows if r[0] == "payload")  # sólo los que venían YA en el payload
 
     # Los resueltos por el fetcher llegan en un evento aparte, enlazado por mint.
     por_fetch = 0
@@ -287,23 +367,46 @@ def section_salud(con) -> dict:
     return out
 
 
+def _tiene_veredicto_final(con) -> bool:
+    """¿Los eventos de metadata ya traen veredicto? Los datos viejos no lo tienen."""
+    return bool(
+        con.execute(
+            "SELECT count(*) FROM ev "
+            "WHERE event_type = 'token_metadata' AND metadata_decision IS NOT NULL"
+        ).fetchone()[0]
+    )
+
+
 def section_rechazos(con) -> dict:
     """Tabla de motivos de rechazo (§4 Sprint 2 la exige; empezamos ya)."""
     if not _has(con, "metadata_decision"):
         return {}
+    # El veredicto que cuenta es el del evento de metadata, no el del lanzamiento: en t=0 los
+    # socials no existen y el filtro sólo puede decir UNKNOWN (ADR-0012). Leer los `token_launch`
+    # daba "UNKNOWN: 100%, motivo socials_unresolved" — cierto y completamente vacío de contenido.
+    fuente = "token_metadata" if _tiene_veredicto_final(con) else "token_launch"
+    # `fuente` sale de la linea anterior y solo puede tomar dos valores literales; no hay
+    # entrada externa en la consulta.
     rows = con.execute(
-        "SELECT metadata_decision, count(*) FROM ev "
-        "WHERE event_type = 'token_launch' GROUP BY 1 ORDER BY 2 DESC"
+        f"SELECT metadata_decision, count(*) FROM ev "
+        f"WHERE event_type = '{fuente}' AND metadata_decision IS NOT NULL "
+        f"GROUP BY 1 ORDER BY 2 DESC"
     ).fetchall()
     motivos = con.execute(
-        """
+        f"""
         SELECT motivo, count(*) AS n
         FROM (SELECT unnest(metadata_reasons) AS motivo FROM ev
-              WHERE event_type = 'token_launch')
+              WHERE event_type = '{fuente}')
         GROUP BY 1 ORDER BY 2 DESC
         """
     ).fetchall()
     return {
+        "fuente_del_veredicto": fuente,
+        "nota": (
+            "veredicto definitivo, tras resolver socials"
+            if fuente == "token_metadata"
+            else "PROVISIONAL: datos anteriores al veredicto final en token_metadata"
+        ),
         "por_decision": {d: n for d, n in rows},
         "por_motivo": {m: n for m, n in motivos},
     }
