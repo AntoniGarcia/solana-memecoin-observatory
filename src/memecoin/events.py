@@ -208,8 +208,19 @@ def build_metadata_event(
     fetch_ms: float | None = None,
     error: str | None = None,
     source: str = "uri_fetch",
+    name: str | None = None,
+    symbol: str | None = None,
 ) -> dict:
-    """Socials resueltos desde el `uri` del token (ADR-0012). Etapa templada, no camino crítico."""
+    """Socials resueltos desde el `uri` del token (ADR-0012). Etapa templada, no camino crítico.
+
+    Lleva **el veredicto definitivo del FILTRO 0**, no sólo los socials. El evento de lanzamiento
+    sólo puede grabar un `UNKNOWN/socials_unresolved`, porque en ese instante los socials aún no
+    existen; si el veredicto no se recalcula aquí, la decisión real del filtro **no queda escrita
+    en ninguna parte** y la tabla de rechazos sólo sabe decir "pendiente" para todo.
+
+    `name` y `symbol` hacen falta porque las reglas de longitud y de nombre vacío son parte del
+    mismo veredicto: sin ellos, evaluar aquí marcaría todo como nombre vacío.
+    """
     socials = (
         extract_socials(metadata)
         if metadata
@@ -233,8 +244,15 @@ def build_metadata_event(
             "fetch_ms": fetch_ms,
             "error": error,
             "raw": metadata,
+            "name": name,
+            "symbol": symbol,
         }
     )
+    # Import local: `filters.metadata` no importa este módulo, pero dejarlo aquí mantiene la
+    # dirección de dependencias evidente para quien lea el fichero.
+    from .filters.metadata import evaluate as _evaluate_metadata
+
+    ev.update(_evaluate_metadata(ev).to_dict())
     return ev
 
 

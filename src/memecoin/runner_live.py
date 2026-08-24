@@ -179,7 +179,7 @@ class LiveRunner:
                     and ev.get("uri")
                     and ev.get("mint")
                 ):
-                    self.fetcher.submit(ev["mint"], ev["uri"])
+                    self.fetcher.submit(ev["mint"], ev["uri"], ev.get("name"), ev.get("symbol"))
 
                 # FILTRO 1 (etapa B, ADR-0004). `bondingCurveKey` viene en el payload, así que
                 # sabemos exactamente qué owner excluir de la concentración (§2.2) sin heurísticas.

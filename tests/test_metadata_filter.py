@@ -77,3 +77,72 @@ def test_apply_no_muta_la_entrada():
     assert ev == original
     assert out["metadata_decision"] == mf.DECISION_PASS
     assert out is not ev
+
+
+# --- El veredicto DEFINITIVO vive en el evento de metadata (ADR-0012) -------------------------
+
+
+def _clock():
+    from memecoin.clock import ClockReading
+
+    return ClockReading(t_mono_ns=1, t_wall_ns=2, clock_offset_ms=0.0)
+
+
+def test_el_evento_de_metadata_lleva_el_veredicto_final():
+    """Sin esto, la decision real del FILTRO 0 no queda escrita en ninguna parte.
+
+    El evento de lanzamiento solo puede grabar UNKNOWN/socials_unresolved, porque en t=0 los
+    socials todavia no existen. Si al resolverlos no se reevalua, la tabla de rechazos solo sabe
+    decir "pendiente" para el 100% de la poblacion.
+    """
+    from memecoin.events import build_metadata_event
+
+    ev = build_metadata_event(
+        mint="MintA",
+        uri="ipfs://x",
+        metadata={"telegram": "https://t.me/x", "name": "Buen Token"},
+        clock=_clock(),
+        run_id="r",
+        seq=1,
+        name="Buen Token",
+        symbol="BT",
+    )
+    assert ev["socials_resolved"] is True
+    assert ev["metadata_decision"] == mf.DECISION_PASS
+    assert ev["has_telegram"] is True
+
+
+def test_sin_name_no_se_inventa_un_rechazo_por_nombre_vacio():
+    """`name` viaja con la peticion justamente para que evaluar aqui no marque nombre vacio."""
+    from memecoin.events import build_metadata_event
+
+    con_nombre = build_metadata_event(
+        mint="M",
+        uri="ipfs://x",
+        metadata={"telegram": "https://t.me/x"},
+        clock=_clock(),
+        run_id="r",
+        seq=1,
+        name="Token",
+        symbol="TK",
+    )
+    assert mf.REASON_EMPTY_NAME not in con_nombre["metadata_reasons"]
+
+
+def test_un_fetch_fallido_sigue_siendo_unknown_no_rechazo():
+    """ADR-0012: "no lo sabemos" no es "no tiene", ni cuando la red falla."""
+    from memecoin.events import build_metadata_event
+
+    ev = build_metadata_event(
+        mint="M",
+        uri="ipfs://x",
+        metadata={},
+        clock=_clock(),
+        run_id="r",
+        seq=1,
+        error="timeout",
+        name="Token",
+        symbol="TK",
+    )
+    assert ev["socials_resolved"] is False
+    assert ev["metadata_decision"] == mf.DECISION_UNKNOWN

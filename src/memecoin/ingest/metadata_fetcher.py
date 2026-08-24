@@ -34,6 +34,10 @@ log = get_logger(__name__)
 class FetchRequest:
     mint: str
     uri: str
+    # Viajan con la peticion para que el veredicto definitivo del FILTRO 0 se pueda calcular al
+    # resolver los socials: las reglas de nombre y simbolo son parte del mismo veredicto.
+    name: str | None = None
+    symbol: str | None = None
 
 
 class TokenBucket:
@@ -97,11 +101,13 @@ class MetadataFetcher:
         self._ok = 0
         self._failed = 0
 
-    def submit(self, mint: str, uri: str) -> bool:
+    def submit(
+        self, mint: str, uri: str, name: str | None = None, symbol: str | None = None
+    ) -> bool:
         """Encola una resolución. No bloquea; `False` si hubo que descartar la más antigua."""
         if not self._cfg.enabled or not mint or not uri:
             return False
-        return self._queue.put(FetchRequest(mint=mint, uri=uri))
+        return self._queue.put(FetchRequest(mint=mint, uri=uri, name=name, symbol=symbol))
 
     async def _fetch_one(self, req: FetchRequest) -> None:
         urls = normalize_uri(req.uri, self._cfg.gateways)
@@ -115,6 +121,8 @@ class MetadataFetcher:
                     clock=self._clock.read(),
                     run_id=self._run_id,
                     seq=self._next_seq(),
+                    name=req.name,
+                    symbol=req.symbol,
                     error="unsupported_uri_scheme",
                 )
             )
@@ -143,6 +151,8 @@ class MetadataFetcher:
                         clock=self._clock.read(),
                         run_id=self._run_id,
                         seq=self._next_seq(),
+                        name=req.name,
+                        symbol=req.symbol,
                         fetch_ms=round((time.perf_counter() - t0) * 1000, 2),
                     )
                 )
@@ -162,6 +172,8 @@ class MetadataFetcher:
                 seq=self._next_seq(),
                 fetch_ms=round((time.perf_counter() - t0) * 1000, 2),
                 error=last_error,
+                name=req.name,
+                symbol=req.symbol,
             )
         )
 
