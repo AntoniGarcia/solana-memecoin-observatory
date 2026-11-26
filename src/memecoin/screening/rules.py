@@ -86,15 +86,19 @@ RULE_CLASS: dict[str, str] = {
 
 @dataclass(frozen=True, slots=True)
 class ConcentrationThresholds:
-    """Umbrales de concentración (ADR-0003).
+    """Umbrales de concentración (ADR-0003 revisado con datos reales).
 
-    `min_float_pct` es lo que impide medir en t=0: si el circulante no llega a ese porcentaje del
-    supply, la concentración es ruido de qué transacción entró primero, no un hecho sobre el token.
+    `min_float_pct` impide medir cuando la curva sigue prácticamente intacta.
+    Cuando `top10_pct_total_supply` está disponible (estándar del sector), la concentración
+    se contrasta contra el supply total (`max_top10_total_pct` y `max_top1_total_pct`) en vez
+    de contra el float circulante, evitando el rechazo falso por saturación (`<=10` owners).
     """
 
     max_top10_pct: float = 0.30
     min_float_pct: float = 0.005  # 0,5% del supply circulando para que la métrica signifique algo
     top_n: int = 10
+    max_top10_total_pct: float = 0.25
+    max_top1_total_pct: float = 0.08
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,9 +217,17 @@ def evaluate(screening: dict, thresholds: ConcentrationThresholds | None = None)
 
     # ADR-0003: la concentración sólo significa algo con float suficiente.
     top10_pct = screening.get("top10_pct_by_owner")
-    if top10_pct is None:
+    top10_total = screening.get("top10_pct_total_supply")
+    top1_total = screening.get("top1_pct_total_supply")
+    if top10_pct is None and top10_total is None:
         reasons.append(R_INSUFFICIENT_FLOAT)
         decision = DECISION_UNKNOWN
+    elif top10_total is not None:
+        if top10_total > th.max_top10_total_pct or (
+            top1_total is not None and top1_total > th.max_top1_total_pct
+        ):
+            anota(R_CONCENTRATION)
+        decision = DECISION_FAIL if reasons else DECISION_PASS
     else:
         if top10_pct > th.max_top10_pct:
             anota(R_CONCENTRATION)

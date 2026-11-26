@@ -1,0 +1,35 @@
+[Unit]
+Description=Memecoin research supervisor (Oracle)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=memecoin
+Group=memecoin
+WorkingDirectory=/opt/memecoin
+Environment=PYTHONUNBUFFERED=1
+ExecCondition=/usr/bin/test ! -e /opt/memecoin/data/operations/supervisor.stop
+ExecStart=/opt/memecoin/.venv/bin/python -u -m memecoin.operations.supervisor run --root /opt/memecoin --env-file /opt/memecoin/.env
+Restart=on-failure
+RestartSec=15
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=240
+UMask=0077
+MemoryMax=4G
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/memecoin/data
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -103,7 +103,7 @@ class SolanaRpcClient:
             # dispara justo cuando algo va mal —que es cuando más reintentos hay— y el techo de
             # ADR-0001 deja de proteger nada. Medido: 15 peticiones para 6 llamadas lógicas.
             # Cobrar antes de la cuota: sin presupuesto no tiene sentido esperar al bucket.
-            self._accountant.charge(method, category=category)
+            await self._accountant.charge_async(method, category=category)
             await self._bucket.acquire()
             t0 = time.perf_counter()
             try:
@@ -151,7 +151,10 @@ class SolanaRpcClient:
                 await asyncio.sleep(espera)
                 continue
 
+            resp.raise_for_status()
             payload = resp.json()
+            if not isinstance(payload, dict):
+                raise RpcError(-1, "respuesta JSON-RPC no es objeto", method)
             if "error" in payload:
                 self._errors += 1
                 err = payload["error"]
@@ -162,7 +165,9 @@ class SolanaRpcClient:
                     await asyncio.sleep(self._backoff(intento))
                     continue
                 raise RpcError(err.get("code", -1), str(err.get("message", ""))[:200], method)
-            return payload.get("result")
+            if "result" not in payload:
+                raise RpcError(-1, "respuesta JSON-RPC sin result", method)
+            return payload["result"]
 
     def _backoff(self, intento: int) -> float:
         # Jitter completo, igual que en el cliente WebSocket y por la misma razón.
@@ -175,6 +180,39 @@ class SolanaRpcClient:
             "getAccountInfo", [pubkey, {"encoding": encoding, "commitment": self._commitment}]
         )
         return (r or {}).get("value")
+
+    async def get_signatures_for_address(
+        self,
+        address: str,
+        *,
+        limit: int = 100,
+        before: str | None = None,
+        until: str | None = None,
+    ) -> list[dict]:
+        options: dict[str, Any] = {"commitment": "finalized", "limit": limit}
+        if before:
+            options["before"] = before
+        if until:
+            options["until"] = until
+        result = await self.call("getSignaturesForAddress", [address, options], category="wallets")
+        if not isinstance(result, list):
+            raise RpcError(-1, "lista de firmas inválida", "getSignaturesForAddress")
+        return result
+
+    async def get_transaction(self, signature: str) -> dict | None:
+        return await self.call(
+            "getTransaction",
+            [
+                signature,
+                {
+                    "encoding": "jsonParsed",
+                    "commitment": "finalized",
+                    # jsonParsed keeps account keys and balance metadata usable for v1.
+                    "maxSupportedTransactionVersion": 1,
+                },
+            ],
+            category="wallets",
+        )
 
     async def get_token_largest_accounts(self, mint: str) -> list[dict]:
         r = await self.call("getTokenLargestAccounts", [mint, {"commitment": self._commitment}])
@@ -202,6 +240,28 @@ class SolanaRpcClient:
             )
             salida.extend((r or {}).get("value") or [None] * len(lote))
         return salida
+
+    async def get_multiple_accounts_with_context(
+        self,
+        pubkeys: list[str],
+        encoding: str = "base64",
+        category: str = "tracking",
+    ) -> tuple[list, list]:
+        accounts, slots = [], []
+        for i in range(0, len(pubkeys), MAX_ACCOUNTS_PER_CALL):
+            batch = pubkeys[i : i + MAX_ACCOUNTS_PER_CALL]
+            result = await self.call(
+                "getMultipleAccounts",
+                [batch, {"encoding": encoding, "commitment": self._commitment}],
+                category=category,
+            )
+            values = (result or {}).get("value")
+            slot = (result or {}).get("context", {}).get("slot")
+            if not isinstance(values, list) or len(values) != len(batch) or slot is None:
+                raise RpcError(-1, "lote o slot incompleto", "getMultipleAccounts")
+            accounts.extend(values)
+            slots.extend([slot] * len(values))
+        return accounts, slots
 
     def stats(self) -> dict:
         lat = sorted(self._latency_ms)

@@ -24,6 +24,7 @@ import httpx
 
 from .config import HealthConfig
 from .logging_setup import get_logger
+from .operations.telegram import send
 
 log = get_logger(__name__)
 
@@ -58,28 +59,18 @@ class HealthReporter:
             return
         url = self._cfg.healthchecks_url.rstrip("/") + (f"/{suffix}" if suffix else "")
         try:
-            await self._client.get(url)
+            response = await self._client.get(url)
+            response.raise_for_status()
         except Exception as exc:
-            log.warning("healthcheck_ping_failed", extra={"error": str(exc)[:200]})
+            log.warning("healthcheck_ping_failed", extra={"error": type(exc).__name__})
 
     async def notify(self, text: str) -> None:
         """Mensaje a Telegram. Silencioso si no está configurado."""
-        if not (self._cfg.telegram_bot_token and self._cfg.telegram_chat_id):
-            return
         if self._client is None:
             return
-        url = f"https://api.telegram.org/bot{self._cfg.telegram_bot_token}/sendMessage"
-        try:
-            await self._client.post(
-                url,
-                json={
-                    "chat_id": self._cfg.telegram_chat_id,
-                    "text": text[:4000],
-                    "disable_web_page_preview": True,
-                },
-            )
-        except Exception as exc:
-            log.warning("telegram_notify_failed", extra={"error": str(exc)[:200]})
+        result = await send(self._client, self._cfg, text)
+        if result.status not in {"sent", "disabled"}:
+            log.warning("telegram_notify_failed", extra={"status": result.status})
 
     async def _heartbeat_loop(self) -> None:
         while not self._stop.is_set():

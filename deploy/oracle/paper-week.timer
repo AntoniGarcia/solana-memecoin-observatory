@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily update for the seven-day paper experiment
+
+[Timer]
+OnCalendar=*-*-* 00:25:00 UTC
+Persistent=true
+Unit=paper-week.service
+
+[Install]
+WantedBy=timers.target

@@ -104,6 +104,8 @@ class CreditAccountant:
         podría pasarse del techo entre la comprobación y el cargo.
         """
         coste = self.cost_of(method) * n
+        if n < 1 or coste < 1:
+            raise ValueError("el cargo debe ser positivo")
         with self._lock:
             self._roll_period_if_needed()
             if self._spent + coste > self._limit - self._reserve:
@@ -116,6 +118,9 @@ class CreditAccountant:
             self._by_method[method] = self._by_method.get(method, 0) + coste
             self._by_category[category] = self._by_category.get(category, 0) + coste
             return coste
+
+    async def charge_async(self, method: str, category: str = "otros") -> int:
+        return self.charge(method, category=category)
 
     def refund(self, method: str, n: int = 1) -> None:
         """Devuelve créditos de una llamada que nunca llegó a salir a la red."""

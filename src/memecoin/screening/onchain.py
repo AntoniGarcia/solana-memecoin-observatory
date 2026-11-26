@@ -152,9 +152,13 @@ class OnchainScreener:
                 # "el top-10 tiene el 100%" no dice nada, pero que el mayor tenga el 90% o el 40%
                 # dice mucho. Se registra sin que decida nada todavía (ADR-0002).
                 resultado["top1_pct_by_owner"] = round(detalle["top1"] / circulante, 6)
+                resultado["top10_pct_total_supply"] = round(top_cantidad / supply, 6)
+                resultado["top1_pct_total_supply"] = round(detalle["top1"] / supply, 6)
                 resultado["concentration_status"] = "medida"
             else:
                 resultado["top10_pct_by_owner"] = None
+                resultado["top10_pct_total_supply"] = None
+                resultado["top1_pct_total_supply"] = None
                 resultado["concentration_status"] = R.R_INSUFFICIENT_FLOAT
 
         except BudgetExceeded as exc:

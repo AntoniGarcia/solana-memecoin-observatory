@@ -183,6 +183,38 @@ def quote_buy(state: CurveState, sol_in: float, fee_bps: int = DEFAULT_FEE_BPS) 
     }
 
 
+def quote_sell(state: CurveState, tokens_in: float, fee_bps: int = DEFAULT_FEE_BPS) -> dict:
+    """SOL neto recibido al vender `tokens_in` en el estado contrafactual de la curva.
+
+    En simulación contrafactual nuestros tokens comprados previamente reducían
+    `virtual_token_reserves` a `(vTok - tokens_base)` sobre el piso virtual de 30 SOL;
+    al venderlos, la curva regresa al estado observado `vTok`.
+    """
+    spot = state.spot_price_sol
+    tokens_base = int(tokens_in * (10**TOKEN_DECIMALS))
+    if (
+        tokens_base <= 0
+        or spot is None
+        or state.complete
+        or state.virtual_sol_reserves <= 0
+        or state.virtual_token_reserves <= tokens_base
+    ):
+        return {"sol_out": 0.0, "precio_efectivo_sol": None, "slippage_pct": None}
+
+    bruto_lamports = (state.virtual_sol_reserves * tokens_base) // (
+        state.virtual_token_reserves - tokens_base
+    )
+    comision = (bruto_lamports * fee_bps + 9999) // 10_000
+    neto_lamports = max(0, bruto_lamports - comision)
+    sol_out = neto_lamports / LAMPORTS_PER_SOL
+    efectivo = sol_out / tokens_in if tokens_in > 0 else None
+    return {
+        "sol_out": sol_out,
+        "precio_efectivo_sol": efectivo,
+        "slippage_pct": round(100 * (spot - efectivo) / spot, 4) if (spot and efectivo) else None,
+    }
+
+
 __all__ = [
     "BONDING_CURVE_DISCRIMINATOR",
     "DEFAULT_FEE_BPS",
@@ -193,4 +225,49 @@ __all__ = [
     "CurveState",
     "parse_curve_account",
     "quote_buy",
+    "quote_sell",
 ]
+
+
+KNOWN_CURVE_LENGTHS = frozenset({115, 124, 125, 141, 151, 166})
+
+
+def curve_provenance(account: dict | None) -> dict:
+    """Verifica layout Anchor de Pump.fun (115/124/125/141/151/166 bytes) y quote_mint en 83:115.
+
+    Cero en `raw[83:115]` certifica par denominado en SOL; `raw[81]` refleja `is_mayhem_mode`
+    en cuentas con ese flag, y `raw[115:123]` contiene `creator_fee_bps` cuando existe.
+    """
+    import base64
+
+    account = account or {}
+    currency = "UNKNOWN"
+    fee = None
+    try:
+        raw = base64.b64decode(account["data"][0], validate=True)
+        n = len(raw)
+        valid_tail = (
+            True
+            if n == 115
+            else (raw[123] in (0, 1) if n == 124 else all(raw[i] in (0, 1) for i in (123, 124)))
+        )
+        if (
+            n in KNOWN_CURVE_LENGTHS
+            and raw[:8] == BONDING_CURVE_DISCRIMINATOR
+            and account.get("owner") == PUMP_FUN_PROGRAM
+            and account["data"][1] == "base64"
+            and all(raw[i] in (0, 1) for i in (48, 81, 82))
+            and valid_tail
+        ):
+            currency = "SOL" if raw[83:115] == bytes(32) else "NON_SOL"
+            if n >= 124:
+                parsed_fee = int.from_bytes(raw[115:123], "little")
+                fee = parsed_fee if parsed_fee < 10_000 else None
+    except (KeyError, TypeError, ValueError, IndexError):
+        pass
+    return {
+        "curve_quote_currency": currency,
+        "curve_owner": account.get("owner"),
+        "curve_decoder_version": "pump-layout-115-166-v2",
+        "curve_creator_fee_bps": fee,
+    }

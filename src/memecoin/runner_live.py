@@ -22,26 +22,34 @@ import os
 import platform
 import signal
 import sys
+import time
 import uuid
+from collections import OrderedDict
+from dataclasses import replace
 
 from . import __version__
 from .clock import Clock
-from .config import AppConfig, load_config
+from .config import AppConfig, load_config, load_env_file
 from .events import (
     EV_TOKEN_LAUNCH,
+    EV_TOKEN_METADATA,
+    EV_TOKEN_MIGRATION,
     build_gap_event,
     build_loop_lag_event,
     build_queue_drop_event,
     build_run_start_event,
 )
+from .filters.prefilter import CreatorTracker, PrefilterThresholds, evaluate_launch
 from .health import HealthReporter
 from .ingest.metadata_fetcher import MetadataFetcher
 from .ingest.pumpportal import Connected, ConnectionGap, PumpPortalClient, RawMessage
 from .ingest.queue import DropOldestQueue
 from .logging_setup import get_logger, setup_logging
 from .loop_watchdog import LoopWatchdog
+from .operations.control import atomic_json
 from .pipeline import Pipeline
-from .rpc.client import CreditAccountant, SolanaRpcClient
+from .rpc.client import SolanaRpcClient
+from .rpc.persistent import accountant_from_config
 from .screening.worker import ScreeningWorkerPool
 from .storage.jsonl_writer import JsonlWriter
 from .tracking.tracker import PriceTracker
@@ -75,17 +83,18 @@ class LiveRunner:
         self.health = HealthReporter(config.health)
         self.client = PumpPortalClient(config.pumpportal, self.clock)
         self.fetcher = MetadataFetcher(
-            config.metadata_fetch,
+            replace(
+                config.metadata_fetch,
+                sample_rate=min(config.metadata_fetch.sample_rate, config.screening.sample_rate),
+                sample_seed=config.screening.sample_seed,
+            ),
             self.clock,
             self.run_id,
             emit=self.emit,
             next_seq=self.pipeline.next_seq,
         )
         # --- Etapa templada del Sprint 2 (ADR-0004): RPC con cuota y presupuesto ---
-        self.accountant = CreditAccountant(
-            monthly_limit=config.rpc.monthly_credit_limit,
-            reserve_pct=config.rpc.credit_reserve_pct,
-        )
+        self.accountant = accountant_from_config(config.rpc)
         self.rpc = SolanaRpcClient(
             url=config.rpc.url,
             rate_rps=config.rpc.rate_rps,
@@ -110,6 +119,17 @@ class LiveRunner:
             emit=self.emit,
             next_seq=self.pipeline.next_seq,
         )
+        self.creators = CreatorTracker(config.prefilter.state_path)
+        self._prefilter_th = PrefilterThresholds(
+            enabled=config.prefilter.enabled,
+            reject_mayhem_mode=config.prefilter.reject_mayhem_mode,
+            min_initial_vsol=config.prefilter.min_initial_vsol,
+            min_dev_sol=config.prefilter.min_dev_sol,
+            max_dev_sol=config.prefilter.max_dev_sol,
+            max_failed_launches=config.prefilter.max_failed_launches,
+            blocked_uri_hosts=tuple(config.prefilter.blocked_uri_hosts),
+        )
+        self._recent_launches: OrderedDict[str, tuple[str | None, float, str]] = OrderedDict()
         self._stop = asyncio.Event()
         self._gaps_over_threshold = 0
 
@@ -122,6 +142,17 @@ class LiveRunner:
         """
         if not self.writer.write(event):
             log.warning("writer_queue_full", extra={"event_type": event.get("event_type")})
+            return
+        et = event.get("event_type")
+        if et == "token_screening":
+            self.fetcher.screen_result(event.get("mint"), event.get("rules_decision") == "PASS")
+        elif et == EV_TOKEN_METADATA and event.get("metadata_decision") == "PASS":
+            mint = event.get("mint")
+            cached = self._recent_launches.get(mint) if mint else None
+            if cached and cached[2] != "REJECT":
+                curva, mono, _ = cached
+                self.screening.submit_priority(mint, curva, mono)
+                self.tracker.track_fast(mint, curva, mono)
 
     def stats(self) -> dict:
         s: dict = {"run_id": self.run_id, "version": __version__}
@@ -181,25 +212,54 @@ class LiveRunner:
                 return
 
             for ev in self.pipeline.process_message(msg.payload, msg.clock):
+                et = ev.get("event_type")
+                mint = ev.get("mint")
+                if et == EV_TOKEN_MIGRATION and mint:
+                    self.creators.record_migration(mint)
+                if et == EV_TOKEN_LAUNCH and mint:
+                    prior_l, prior_g = self.creators.record_launch(mint, ev.get("creator"))
+                    verdict = evaluate_launch(
+                        ev,
+                        self._prefilter_th,
+                        prior_launches=prior_l,
+                        prior_graduations=prior_g,
+                    )
+                    ev.update(verdict.to_dict())
+                    selected, probability = self.fetcher.selection(mint)
+                    ev["metadata_sample_selected"] = selected
+                    ev["metadata_sample_probability"] = probability
+                    ev["metadata_sample_seed"] = self.cfg.screening.sample_seed
+                    curva = (ev.get("raw") or {}).get("bondingCurveKey")
+                    mono = time.monotonic()
+                    self._recent_launches[mint] = (curva, mono, verdict.decision)
+                    if len(self._recent_launches) > 25_000:
+                        self._recent_launches.popitem(last=False)
                 self.emit(ev)
                 # Etapa templada: si faltan socials, se pide el `uri` fuera del camino crítico.
                 if (
-                    ev.get("event_type") == EV_TOKEN_LAUNCH
+                    et == EV_TOKEN_LAUNCH
                     and ev.get("socials_source") == "pending_uri"
                     and ev.get("uri")
-                    and ev.get("mint")
+                    and mint
                 ):
-                    self.fetcher.submit(ev["mint"], ev["uri"], ev.get("name"), ev.get("symbol"))
+                    if (
+                        self.cfg.prefilter.priority_metadata
+                        and ev.get("prefilter_decision") == "PASS"
+                    ):
+                        self.fetcher.submit_priority(
+                            mint, ev["uri"], ev.get("name"), ev.get("symbol")
+                        )
+                    else:
+                        self.fetcher.submit(mint, ev["uri"], ev.get("name"), ev.get("symbol"))
 
-                # FILTRO 1 (etapa B, ADR-0004). `bondingCurveKey` viene en el payload, así que
-                # sabemos exactamente qué owner excluir de la concentración (§2.2) sin heurísticas.
-                if ev.get("event_type") == EV_TOKEN_LAUNCH and ev.get("mint"):
+                # FILTRO 1 (etapa B, ADR-0004) + Registro contrafactual (Sprint 3).
+                if et == EV_TOKEN_LAUNCH and mint:
                     curva = (ev.get("raw") or {}).get("bondingCurveKey")
-                    self.screening.submit(ev["mint"], curva)
-                    # Registro contrafactual (Sprint 3). Se sigue a TODOS, aceptados y
-                    # rechazados: sin saber qué hicieron los rechazados no hay contrafactual y
-                    # el filtro es incontrastable (ADR-0010).
-                    self.tracker.track(ev["mint"], curva)
+                    if ev.get("proven_creator") and ev.get("prefilter_decision") == "PASS":
+                        self.screening.submit_priority(mint, curva)
+                        self.tracker.track_fast(mint, curva)
+                    self.screening.submit(mint, curva)
+                    self.tracker.track(mint, curva)
 
     async def _report_task(self) -> None:
         """Informe periódico: lag del bucle, descartes y estado general."""
@@ -210,6 +270,17 @@ class LiveRunner:
             if self._stop.is_set():
                 break
 
+            await asyncio.to_thread(self.creators.flush)
+            await asyncio.to_thread(
+                atomic_json,
+                "data/operations/listener-status.json",
+                {
+                    "status": "running",
+                    "at": time.time(),
+                    "run_id": self.run_id,
+                    **self.fetcher.stats(),
+                },
+            )
             lag = self.watchdog.stats()
             self.emit(
                 build_loop_lag_event(
@@ -255,6 +326,14 @@ class LiveRunner:
     # --- Ciclo de vida ---------------------------------------------------------------------
 
     async def run(self) -> int:
+        try:
+            return await self._run()
+        finally:
+            self.creators.flush()
+            self.writer.stop()
+            self.clock.stop()
+
+    async def _run(self) -> int:
         setup_logging(self.cfg.log_level)
         self.clock.start()
         self.clock.sync_once()
@@ -296,7 +375,15 @@ class LiveRunner:
                 asyncio.create_task(self._process_task(), name="process"),
                 asyncio.create_task(self._report_task(), name="report"),
             ]
-            await self._stop.wait()
+            stop_task = asyncio.create_task(self._stop.wait())
+            done, _ = await asyncio.wait([stop_task, *tasks], return_when=asyncio.FIRST_COMPLETED)
+            failed = stop_task not in done
+            if failed:
+                log.error("runner_task_stopped", extra={"tasks": [t.get_name() for t in done]})
+                self._stop.set()
+            stop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stop_task
 
             self.client.stop()
             self.ingest_queue.close()
@@ -310,28 +397,40 @@ class LiveRunner:
             await health.notify(f"[{self.cfg.env}] listener detenido — run {self.run_id}")
 
         # El escritor se para el último: vacía su cola antes de cerrar.
-        self.writer.stop()
-        self.clock.stop()
         log.info("runner_stop", extra=self.stats())
-        return 0
+        return 1 if failed else 0
 
     def request_stop(self) -> None:
         log.info("shutdown_requested")
         self._stop.set()
 
 
-async def _amain(config: AppConfig) -> int:
+async def _amain(config: AppConfig, stop_file=None) -> int:
     runner = LiveRunner(config)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         with contextlib.suppress(NotImplementedError, AttributeError):
             # Windows no soporta add_signal_handler; ahí manda el KeyboardInterrupt.
             loop.add_signal_handler(sig, runner.request_stop)
+
+    async def watch_stop():
+        from .operations.control import sleep_or_stop
+
+        while not await sleep_or_stop(3600, stop_file):
+            pass
+        runner.request_stop()
+
+    stop_task = asyncio.create_task(watch_stop()) if stop_file else None
     try:
         return await runner.run()
     except KeyboardInterrupt:  # pragma: no cover
         runner.request_stop()
         return 0
+    finally:
+        if stop_task:
+            stop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stop_task
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -339,12 +438,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config", default=os.environ.get("MEMECOIN_CONFIG", "config/default.toml")
     )
+    parser.add_argument("--env-file", help="Cargar variables MEMECOIN__ desde un fichero explícito")
+    parser.add_argument("--stop-file", help="Archivo local para apagado ordenado")
     args = parser.parse_args(argv)
 
+    if args.env_file:
+        load_env_file(args.env_file)
     config = load_config(args.config)
     setup_logging(config.log_level)
     try:
-        return asyncio.run(_amain(config))
+        from .wallets.lock import collector_lock
+
+        with collector_lock(config.storage.raw_dir + "/listener"):
+            return asyncio.run(_amain(config, args.stop_file))
     except KeyboardInterrupt:  # pragma: no cover
         return 0
 

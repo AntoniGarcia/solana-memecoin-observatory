@@ -27,6 +27,9 @@ dev = [
 [project.scripts]
 memecoin-listener = "memecoin.runner_live:main"
 memecoin-compact = "memecoin.storage.compact:main"
+memecoin-wallets = "memecoin.wallets.runner:main"
+memecoin-news = "memecoin.news.runner:main"
+memecoin-supervisor = "memecoin.operations.supervisor:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -1,0 +1,18 @@
+[Unit]
+Description=Evaluate fixed paper arms on prospective observations only
+
+[Service]
+Type=oneshot
+User=memecoin
+Group=memecoin
+WorkingDirectory=/opt/memecoin
+ExecStart=/opt/memecoin/.venv/bin/python /opt/memecoin/scripts/paper_forward.py
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=384M
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/memecoin/data/operations/reports

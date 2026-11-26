@@ -11,7 +11,9 @@ services:
     build: .
     image: memecoin-listener:dev
     container_name: memecoin-listener
-    restart: unless-stopped
+    # La captura habitual la mantiene el supervisor de Windows. Evitar que Docker
+    # vuelva a arrancar otra captura al abrir Docker Desktop.
+    restart: "no"
 
     # Único volumen. El código va DENTRO de la imagen, no montado: así lo que se prueba es lo
     # que se despliega.
@@ -54,6 +56,45 @@ services:
       - ./data:/app/data
     command: ["python", "-m", "memecoin.storage.compact", "--raw-dir", "data/raw",
               "--parquet-dir", "data/parquet"]
+
+  wallets:
+    build: .
+    image: memecoin-listener:dev
+    profiles: ["research"]
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - path: .env
+        required: false
+    command: ["python", "-m", "memecoin.wallets.runner", "watch"]
+    mem_limit: 512m
+    cpus: 1.0
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  news:
+    build: .
+    image: memecoin-listener:dev
+    profiles: ["research"]
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+    command: ["python", "-m", "memecoin.news.runner", "watch"]
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Verificación de fidelidad del replay (ADR-0007):
   #   docker compose run --rm replay

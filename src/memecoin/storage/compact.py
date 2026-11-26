@@ -125,6 +125,20 @@ _COLUMNS: list[tuple[str, pa.DataType]] = [
     ("curve_real_sol_reserves", pa.int64()),
     ("curve_token_total_supply", pa.int64()),
     ("curve_complete", pa.bool_()),
+    ("curve_quote_currency", pa.string()),
+    ("curve_owner", pa.string()),
+    ("curve_decoder_version", pa.string()),
+    ("curve_creator_fee_bps", pa.int64()),
+    ("top10_pct_total_supply", pa.float64()),
+    ("top1_pct_total_supply", pa.float64()),
+    ("prefilter_decision", pa.string()),
+    ("prefilter_reasons", pa.list_(pa.string())),
+    ("is_mayhem_mode", pa.bool_()),
+    ("dev_sol_amount", pa.float64()),
+    ("uri_host", pa.string()),
+    ("creator_prior_launches", pa.int64()),
+    ("creator_prior_graduations", pa.int64()),
+    ("proven_creator", pa.bool_()),
     ("raw_json", pa.string()),
 ]
 
@@ -145,8 +159,10 @@ def _row_from_event(ev: dict) -> dict[str, Any]:
     return row
 
 
-def compact_file(jsonl_path: Path, parquet_dir: Path, overwrite: bool = False) -> dict:
-    """Compacta un JSONL diario a Parquet. Devuelve un resumen verificable."""
+def compact_file(
+    jsonl_path: Path, parquet_dir: Path, overwrite: bool = False, batch_size: int = 25_000
+) -> dict:
+    """Compacta un JSONL diario a Parquet por lotes acotados en memoria."""
     date_str = jsonl_path.stem
     out_dir = parquet_dir / f"date={date_str}"
     out_path = out_dir / "events.parquet"
@@ -156,42 +172,60 @@ def compact_file(jsonl_path: Path, parquet_dir: Path, overwrite: bool = False) -
         log.info("compact_skipped_exists", extra={"path": str(out_path)})
         return {"date": date_str, "status": "skipped", "rows": 0}
 
-    rows: list[dict] = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path.unlink(missing_ok=True)
+    batch: list[dict] = []
+    total_rows = 0
     malformed = 0
-    with jsonl_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(_row_from_event(json.loads(line)))
-            except (ValueError, TypeError):
-                # Una línea truncada por un apagado a mitad de escritura no puede impedir
-                # compactar el resto del día.
-                malformed += 1
+    writer: pq.ParquetWriter | None = None
+    try:
+        with jsonl_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    batch.append(_row_from_event(json.loads(line)))
+                except (ValueError, TypeError):
+                    malformed += 1
+                    continue
+                if len(batch) >= batch_size:
+                    if writer is None:
+                        writer = pq.ParquetWriter(tmp_path, schema=SCHEMA, compression="zstd")
+                    writer.write_table(pa.Table.from_pylist(batch, schema=SCHEMA))
+                    total_rows += len(batch)
+                    batch.clear()
+        if batch:
+            if writer is None:
+                writer = pq.ParquetWriter(tmp_path, schema=SCHEMA, compression="zstd")
+            writer.write_table(pa.Table.from_pylist(batch, schema=SCHEMA))
+            total_rows += len(batch)
+            batch.clear()
+    finally:
+        if writer is not None:
+            writer.close()
 
-    if not rows:
+    if total_rows == 0:
+        tmp_path.unlink(missing_ok=True)
         log.warning("compact_empty", extra={"file": str(jsonl_path)})
         return {"date": date_str, "status": "empty", "rows": 0, "malformed": malformed}
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    table = pa.Table.from_pylist(rows, schema=SCHEMA)
-    pq.write_table(table, tmp_path, compression="zstd")
-
-    # Verificar ANTES de publicar: un Parquet ilegible que sustituye al bueno es corrupción
-    # silenciosa, que es la peor clase.
     verify_rows = pq.read_metadata(tmp_path).num_rows
-    if verify_rows != len(rows):
+    if verify_rows != total_rows:
         tmp_path.unlink(missing_ok=True)
-        raise RuntimeError(f"verificación fallida: {verify_rows} filas escritas != {len(rows)}")
+        raise RuntimeError(f"verificación fallida: {verify_rows} filas escritas != {total_rows}")
 
     tmp_path.replace(out_path)  # atómico dentro del mismo sistema de ficheros
     log.info(
         "compact_ok",
-        extra={"date": date_str, "rows": len(rows), "malformed": malformed, "path": str(out_path)},
+        extra={
+            "date": date_str,
+            "rows": total_rows,
+            "malformed": malformed,
+            "path": str(out_path),
+        },
     )
-    # El JSONL NO se borra: es la fuente de verdad.
-    return {"date": date_str, "status": "ok", "rows": len(rows), "malformed": malformed}
+    return {"date": date_str, "status": "ok", "rows": total_rows, "malformed": malformed}
 
 
 def compact_dir(
