@@ -229,14 +229,15 @@ __all__ = [
 ]
 
 
-KNOWN_CURVE_LENGTHS = frozenset({115, 124, 125, 141, 151, 166})
+KNOWN_CURVE_LENGTHS = frozenset({115, 124, 125, 141, 151, 166, 206})
 
 
 def curve_provenance(account: dict | None) -> dict:
-    """Verifica layout Anchor de Pump.fun (115/124/125/141/151/166 bytes) y quote_mint en 83:115.
+    """Verifica layout Anchor de Pump.fun (115..206 bytes) y quote_mint en 83:115.
 
     Cero en `raw[83:115]` certifica par denominado en SOL; `raw[81]` refleja `is_mayhem_mode`
     en cuentas con ese flag, y `raw[115:123]` contiene `creator_fee_bps` cuando existe.
+    El 2026-11-27 Pump.fun añadió 40 bytes finales (`u64` slot + `Pubkey` 32B -> 206 bytes).
     """
     import base64
 

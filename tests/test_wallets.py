@@ -408,6 +408,11 @@ def test_curve_provenance_separates_SOL_USDC_and_unknown_layouts():
     account["data"][0] = base64.b64encode(extended).decode()
     assert curve_provenance(account)["curve_creator_fee_bps"] == 42
     assert curve_provenance(account)["curve_quote_currency"] == "SOL"
+    v206 = extended + (477_063_529).to_bytes(8, "little") + bytes(32)
+    account["data"][0] = base64.b64encode(v206).decode()
+    assert len(v206) == 206
+    assert curve_provenance(account)["curve_quote_currency"] == "SOL"
+    assert curve_provenance(account)["curve_creator_fee_bps"] == 42
     for payload in (bytes(166), extended + b"x", extended[:123] + bytes([2]) + extended[124:]):
         account["data"][0] = base64.b64encode(payload).decode()
         assert curve_provenance(account)["curve_quote_currency"] == "UNKNOWN"
