@@ -1,17 +1,20 @@
-# Sistema de trading de memecoins en Solana
+# Solana Memecoin Observatory (Investigación Empírica)
 
-Implementación del diseño de [ARQUITECTURA.md](ARQUITECTURA.md), con las revisiones registradas
-en [docs/adr/](docs/adr/README.md).
+Observatorio de datos, simulador contrafactual AMM y auditoría estadística sobre lanzamientos de
+**Pump.fun (Solana)**, construido según [ARQUITECTURA.md](ARQUITECTURA.md) y [docs/adr/](docs/adr/README.md).
 
-**Estado: Sprint 1 ("el oído") completo + Sprint 2 ("el juicio") en marcha.** Escucha lanzamientos,
-los deriva, los filtra, hace el screening on-chain y lo registra todo. No hay wallet, no se firma
-nada, no se ejecuta ninguna operación. La regla de §4 se mantiene: hasta la semana 8 no hay una sola
-transacción firmada.
+**Estado: Investigación cerrada (agosto – diciembre 2026).** El sistema operó 24/7 a coste $0/mes
+(Oracle Cloud Always Free + Helius free tier) sin ejecutar nunca operaciones con dinero real.
 
-> **Para que el FILTRO 1 funcione hace falta una API key de Helius (tier gratuito).** El endpoint
-> público de Solana devuelve 429 en `getTokenLargestAccounts` de forma sistemática — no es cuestión
-> de caudal, no sirve ese método. Sin key, el listener sigue capturando y el screening se registra
-> como fallido; con key, arranca solo:
+> **Conclusión principal:** La infraestructura y la medición alcanzaron **99.0% de cobertura horaria**
+> en validación prospectiva (20 días, 3 semanas consecutivas, **5,493 operaciones simuladas cerradas**
+> con costes y slippage AMM reales), pero **ninguna estrategia de compra de lanzamientos nuevos
+> alcanzó expectativa positiva (`Profit Factor < 1.0`)**. Ver el informe completo en
+> [docs/resultados-investigacion.md](docs/resultados-investigacion.md).
+
+> **Nota técnica:** Para ejecutar el screening on-chain en vivo hace falta una API key de Helius
+> (tier gratuito). El endpoint público de Solana devuelve 429 en `getTokenLargestAccounts` de forma
+> sistemática. Sin key, el listener captura y registra el screening como fallido; con key:
 >
 > ```bash
 > MEMECOIN__RPC__URL="https://mainnet.helius-rpc.com/?api-key=TU_KEY" docker compose up -d listener
@@ -55,7 +58,7 @@ Cuatro salidas, en orden de importancia:
 ## Comprobaciones
 
 ```bash
-pytest                                            # 111 tests
+pytest                                            # 261 tests
 ruff check . && ruff format --check .
 python -m memecoin.replay.runner --verify         # fidelidad del replay (ADR-0007)
 bash scripts/check_supply_chain.sh                # checklist de §5.3 sobre este repo
@@ -68,14 +71,17 @@ bash scripts/check_supply_chain.sh                # checklist de §5.3 sobre est
 | `src/memecoin/pipeline.py` | Derivación compartida por el runner en vivo y el de replay (ADR-0007) |
 | `src/memecoin/events.py` | Esquema de eventos. **Sólo aditivo** |
 | `src/memecoin/ingest/` | Cliente WebSocket, cola drop-oldest, resolución de metadata |
+| `src/memecoin/filters/prefilter.py` | Prefiltro causal en `t = 0` (creadores, clonadores, mayhem) |
 | `src/memecoin/filters/metadata.py` | Filtro 0. **Registra pero no descarta** |
 | `src/memecoin/rpc/` | Cliente RPC con cuota, reintentos y contable de créditos (ADR-0001) |
 | `src/memecoin/screening/` | Filtro 1 on-chain. Reglas duras como **hipótesis a medir** (ADR-0002) |
+| `src/memecoin/tracking/` | Seguimiento de curva AMM Pump.fun (`115..206` bytes) y checkpoints rápidos |
 | `src/memecoin/stats.py` | Intervalos de confianza. Parte del sistema, no del informe |
-| `src/memecoin/storage/` | JSONL append-only + compactación a Parquet |
+| `src/memecoin/storage/` | JSONL append-only + compactación a Parquet en streaming |
 | `src/memecoin/replay/` | Arnés de replay determinista |
+| `docs/resultados-investigacion.md` | **Informe final de hallazgos empíricos (ago – dic 2026)** |
 | `docs/adr/` | Revisiones del diseño |
-| `deploy/` | Unidades systemd y provisión del VPS (aún sin usar) |
+| `deploy/` | Unidades systemd y provisión del VPS |
 
 ## Reglas que no se rompen
 
@@ -113,9 +119,9 @@ listener y CLI cuando usan el mismo volumen/configuración. Wallets tiene subcuo
 
 ## Operación supervisada y noticias
 
-La captura principal está desplegada en Oracle, región Querétaro. La [guía del VPS](docs/oracle.md)
-incluye acceso, estado del servicio, respaldo del corte y recuperación. Mantener detenida la
-captura de Windows mientras Oracle esté activo para evitar duplicados y consumo doble de cuotas.
+La captura principal se ejecutó en Oracle Cloud Always Free (región Querétaro) hasta el cierre
+del estudio el 16 de diciembre de 2026. La [guía del VPS](docs/oracle.md) documenta acceso,
+estado del servicio, respaldo del corte y recuperación.
 
 La [guía de operaciones](docs/operaciones.md) describe el supervisor para Windows, el arranque
 al iniciar sesión y la parada ordenada. `scripts/start-research.ps1 -InstallStartup` prepara
